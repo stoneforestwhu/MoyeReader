@@ -37,6 +37,22 @@ export default class PaginatedManager extends DefaultViewManager {
       this.layout.name === 'reflowable';
   }
 
+  lastVisiblePage(location) {
+    if (!this.usesPageGrid()) return location.end.displayed.page;
+    // EPUB.js floors fractional scroll offsets, which can undercount a spread on Windows.
+    const spread = Math.round(this.container.scrollLeft / this.layout.delta);
+    return (spread + 1) * this.layout.divisor;
+  }
+
+  moveToPage(section, page) {
+    const view = this.views.find(section);
+    if (!view || this.layout.name === 'pre-paginated') return;
+    const { height, pageWidth } = this.layout;
+    const vertical = this.settings.axis === 'vertical';
+    const left = this.settings.direction === 'rtl' ? view.width() - page * pageWidth : (page - 1) * pageWidth;
+    this.moveTo({ left: vertical ? 0 : left, top: vertical ? (page - 1) * height : 0 }, view.width());
+  }
+
   turnWithinChapter(direction) {
     const c = this.container;
     const target = pageTurnTarget(c.scrollLeft, c.clientWidth, c.scrollWidth, this.layout.delta, direction);

@@ -26,6 +26,15 @@ app.whenReady().then(async () => {
     const result = await win.webContents.executeJavaScript(`(async () => {
       const assert = (ok, message) => { if (!ok) throw new Error(message); };
       const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+      const slider = document.getElementById('progress');
+      const label = document.getElementById('progress-value');
+      const mode = document.getElementById('progress-mode');
+      const setMode = value => { mode.value = value; mode.dispatchEvent(new Event('change')); };
+      const waitFor = async (predicate, message) => {
+        const deadline = Date.now() + 15000;
+        while (Date.now() < deadline) { if (predicate()) return; await pause(40); }
+        throw new Error(message + ' (displayed ' + label.textContent + ')');
+      };
       const snapshot = () => {
         const { rendition } = paginationProbe.state(), manager = rendition.manager;
         const view = manager.views.first(), container = manager.container;
@@ -47,20 +56,32 @@ app.whenReady().then(async () => {
           lastVisible: glyphVisible(doc.body.lastElementChild, true), firstVisible: glyphVisible(doc.body.firstElementChild, false) };
       };
       const cases = [];
+      assert(mode.value === 'percent' && label.textContent.endsWith('%'), 'Default progress format');
+      setMode('pages');
       for (const settings of [{ fontSize: 20, spread: 'double' }, { fontSize: 28, spread: 'double' }, { fontSize: 16, spread: 'single' }]) {
         console.log('PAGINATION ' + JSON.stringify(settings));
         await paginationProbe.changeSettings(settings);
         await pause(300);
         await paginationProbe.display('ch0.xhtml');
         await pause(300);
+        await waitFor(() => !slider.disabled && label.textContent.endsWith('页'), 'Whole-book pages not ready');
+        const divisor = paginationProbe.state().rendition.manager.layout.divisor;
+        const visiblePages = () => {
+          const manager = paginationProbe.state().rendition.manager;
+          return Math.max(1, Math.ceil(manager.views.first().contents.textWidth() / manager.layout.pageWidth));
+        };
+        const firstChapter = visiblePages();
         const forward = [];
         for (let i = 0; i < 100; i++) {
           const page = snapshot();
           if (page.section !== 0) break;
+          const expected = Math.min(firstChapter, divisor * (forward.length + 1));
+          await waitFor(() => slider.valueAsNumber === expected, 'Expected page ' + expected);
           forward.push(page);
           await paginationProbe.turn(1); await pause(30);
         }
         assert(snapshot().section === 1, 'Forward paging did not reach the next chapter');
+        await waitFor(() => slider.valueAsNumber === firstChapter + Math.min(divisor, visiblePages()), 'Page number restarted at chapter boundary');
         assert(forward.at(-1).lastVisible, 'Forward paging skipped the last character: ' + JSON.stringify(forward.at(-1)));
         await paginationProbe.turn(-1); await pause(100);
         const returned = snapshot();
@@ -73,9 +94,37 @@ app.whenReady().then(async () => {
           assert(after.section === 0 && after.position < before.position - 1, 'Reverse paging did not move to the previous page');
         }
         assert(snapshot().firstVisible, 'Reverse paging did not reach the chapter heading');
+        // Compare against the actual rendered chapters, including the odd final page of a spread.
+        const { book } = paginationProbe.state();
+        let total = 0;
+        for (const section of book.spine.spineItems) {
+          await paginationProbe.display(section.href);
+          total += visiblePages();
+        }
+        assert(Number(slider.max) === total, 'Expected total ' + total + ', got ' + slider.max);
+        slider.value = slider.max;
+        slider.dispatchEvent(new Event('input'));
+        assert(label.textContent === total + ' / ' + total + ' 页', 'Slider preview');
+        slider.dispatchEvent(new Event('change'));
+        await waitFor(() => snapshot().section === book.spine.length - 1 && snapshot().lastVisible &&
+          label.textContent === total + ' / ' + total + ' 页', 'Seek to last page');
+        const targetPage = firstChapter + 3;
+        slider.value = String(targetPage);
+        slider.dispatchEvent(new Event('change'));
+        await waitFor(() => paginationProbe.state().location.start.index === 1 && slider.valueAsNumber >= targetPage &&
+          slider.valueAsNumber < targetPage + divisor, 'Seek to a page in chapter two');
         cases.push({ settings, forward, reverse });
         console.log('PAGINATION passed: ' + forward.length + ' forward pages, ' + reverse.length + ' reverse pages');
       }
+      const narrowTotal = Number(slider.max);
+      const viewer = document.getElementById('viewer');
+      viewer.style.right = '210px';
+      window.dispatchEvent(new Event('resize'));
+      await waitFor(() => !slider.disabled && Number(slider.max) > narrowTotal, 'Window reflow did not update total');
+      const cfi = paginationProbe.state().location.start.cfi;
+      setMode('percent');
+      await waitFor(() => !slider.disabled && label.textContent.endsWith('%'), 'Restore percentage mode');
+      assert(paginationProbe.state().location.start.cfi === cfi, 'Changing mode moved the reading position');
       return { devicePixelRatio, cases };
     })()`);
     fs.writeFileSync(path.join(output, `result-${scale}.json`), JSON.stringify(result, null, 2));

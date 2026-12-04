@@ -1,12 +1,14 @@
 import { createBookshelf } from './bookshelf.js';
 import ePub from 'epubjs';
 import PaginatedManager from './paginated-manager.js';
+import { measureBookPages } from './book-pages.js';
 import { normalizeSettings, THEMES, tocLabel, flattenToc, chapterForHref, excerptParts, sanitizeDocument } from './core.mjs';
 
 const $ = id => document.getElementById(id);
 let settings = normalizeSettings(), recent = [], book, rendition, record, location, toc = [], tocTree = [];
 let generation = 0, searchGeneration = 0, saveTimer, toastTimer, resizeTimer, highlight, turning = false;
 let locationsReady = false, loading = false, currentTitle = '', currentAuthor = '';
+let progressFraction = 0, pageCountJob;
 const bookshelf = createBookshelf(async data => {
   if (record?.id !== data.id || !location || loading) await openBook(data);
 }, entries => { recent = entries; renderRecent(); });
@@ -41,6 +43,7 @@ function syncSettings() {
   document.body.dataset.theme = settings.theme;
   $('font-size').textContent = settings.fontSize;
   $('line-height').value = String(settings.lineHeight);
+  $('progress-mode').value = settings.progressMode;
   $('font-serif').classList.toggle('selected', settings.font === 'serif');
   $('font-sans').classList.toggle('selected', settings.font === 'sans');
   document.querySelectorAll('[data-theme]').forEach(b => b.classList.toggle('selected', b.dataset.theme === settings.theme));
@@ -65,8 +68,10 @@ function applyBookStyle() {
 async function changeSettings(patch) {
   const previousCfi = location?.start.cfi;
   settings = normalizeSettings({ ...settings, ...patch }); syncSettings();
+  const modeOnly = Object.keys(patch).length === 1 && 'progressMode' in patch;
+  if (modeOnly) refreshProgress();
   await window.reader.saveSettings(settings).catch(() => toast('排版设置暂未保存'));
-  if (!rendition) return;
+  if (!rendition || modeOnly) return;
   applyBookStyle();
   rendition.spread(settings.spread === 'double' ? 'auto' : 'none', 850);
   rendition.resize($('viewer').clientWidth, $('viewer').clientHeight);
@@ -168,11 +173,77 @@ function updateActiveChapter() {
     if (row.dataset.href === active?.href) row.setAttribute('aria-current', 'location'); else row.removeAttribute('aria-current');
   });
 }
-function setProgress(pct) {
-  pct = Math.max(0, Math.min(1, pct || 0));
-  $('progress').value = String(Math.round(pct * 1000));
-  $('progress').style.setProperty('--progress', `${pct * 100}%`);
-  $('percentage').textContent = `${Math.round(pct * 100)}%`;
+function resetPageCount() {
+  pageCountJob?.controller.abort();
+  pageCountJob = null;
+}
+function pageEndsForLayout() {
+  const layout = rendition.manager.layout;
+  const key = [layout.width, layout.height, layout.divisor, settings.font, settings.fontSize, settings.lineHeight].join('|');
+  if (pageCountJob?.key !== key) {
+    resetPageCount();
+    const job = pageCountJob = { key, controller: new AbortController() };
+    measureBookPages(rendition, job.controller.signal).then(ends => {
+      if (pageCountJob === job) { job.ends = ends; refreshProgress(); }
+    }).catch(error => {
+      if (pageCountJob !== job) return;
+      console.error('Book pagination:', error);
+      job.failed = true;
+      refreshProgress();
+    });
+  }
+  return pageCountJob.ends;
+}
+function showProgressValue() {
+  const slider = $('progress');
+  const value = slider.valueAsNumber;
+  const pages = settings.progressMode === 'pages';
+  const label = pages ? `${value} / ${slider.max} 页` : `${Math.round(value / 10)}%`;
+  $('progress-value').textContent = label;
+  slider.setAttribute('aria-valuetext', label);
+  const span = Number(slider.max) - Number(slider.min);
+  slider.style.setProperty('--progress', `${span ? 100 * (value - Number(slider.min)) / span : 100}%`);
+}
+function refreshProgress() {
+  const slider = $('progress');
+  if (settings.progressMode === 'percent') {
+    if (pageCountJob && !pageCountJob.ends) resetPageCount();
+    slider.min = '0'; slider.max = '1000';
+    slider.value = String(Math.round(progressFraction * 1000));
+    slider.disabled = !locationsReady;
+  } else {
+    const ends = location && pageEndsForLayout();
+    if (!ends) {
+      slider.disabled = true;
+      const label = pageCountJob?.failed ? '页数不可用' : location ? '正在分页…' : '— / — 页';
+      $('progress-value').textContent = label;
+      slider.setAttribute('aria-valuetext', label);
+      slider.style.setProperty('--progress', '0%');
+      return;
+    }
+    const { index } = location.end;
+    const start = ends[index - 1] || 0;
+    slider.min = '1'; slider.max = String(ends.at(-1));
+    slider.value = String(Math.min(ends[index], start + rendition.manager.lastVisiblePage(location)));
+    slider.disabled = false;
+  }
+  showProgressValue();
+}
+async function seekProgress() {
+  const value = $('progress').valueAsNumber;
+  if (settings.progressMode === 'percent') {
+    if (locationsReady) await display(book.locations.cfiFromPercentage(Math.min(.9999, value / 1000)));
+    return;
+  }
+  const job = pageCountJob;
+  if (!job?.ends) return;
+  const index = job.ends.findIndex(end => end >= value);
+  const page = value - (job.ends[index - 1] || 0);
+  const reader = rendition, section = book.spine.get(index);
+  if (!reader.manager.views.find(section)) await display(section.href);
+  if (pageCountJob !== job || settings.progressMode !== 'pages') return;
+  reader.manager.moveToPage(section, page);
+  reader.reportLocation();
 }
 function updateLocation(next) {
   location = next;
@@ -185,7 +256,8 @@ function updateLocation(next) {
   $('prev-page').disabled = next.atStart; $('next-page').disabled = next.atEnd;
   $('chapter-prev').disabled = spineIndex <= 0; $('chapter-next').disabled = spineIndex >= book.spine.length - 1;
   const pct = locationsReady ? book.locations.percentageFromCfi(next.start.cfi) : spineIndex / Math.max(1, book.spine.length);
-  setProgress(next.atEnd ? 1 : pct); updateActiveChapter(); updateBookmarkButton();
+  progressFraction = next.atEnd ? 1 : Math.max(0, Math.min(1, pct || 0));
+  refreshProgress(); updateActiveChapter(); updateBookmarkButton();
   if (record) { record.position = next.start.cfi; record.percentage = pct; queueSave(); }
 }
 function queueSave() {
@@ -271,6 +343,7 @@ async function openBook(data) {
   bookshelf.close();
   $('empty-reader').hidden = true;
   await flushSave(); const version = ++generation; ++searchGeneration; loading = true; locationsReady = false; location = null; highlight = null;
+  resetPageCount(); progressFraction = 0; refreshProgress();
   $('loading').hidden = false; $('loading-label').textContent = '翻开新的一页…'; $('error-panel').hidden = true; $('progress').disabled = true;
   $('search-results').replaceChildren(); $('search-status').textContent = '输入文字，按 Enter 查找'; $('toc-filter').value = '';
   toc = []; tocTree = []; collapsedToc.clear();
@@ -299,7 +372,7 @@ async function openBook(data) {
     rendition = book.renderTo('viewer', { manager: PaginatedManager, width: '100%', height: '100%', flow: 'paginated', spread: settings.spread === 'double' ? 'auto' : 'none', minSpreadWidth: 850, gap: 64, allowScriptedContent: false, allowPopups: false });
     const currentRendition = rendition;
     rendition.on('rendered', (_section, view) => currentRendition.manager.contentRendered(view));
-    rendition.on('relocated', updateLocation);
+    rendition.on('relocated', next => { if (version === generation) updateLocation(next); });
     rendition.on('keydown', handleKey);
     rendition.on('layout', layout => $('paper-center').hidden = layout.divisor !== 2);
     rendition.on('displayError', error => console.error('EPUB display:', error));
@@ -320,7 +393,7 @@ async function openBook(data) {
     $('saved-status').textContent = '正在计算全书进度…';
     thisBook.locations.generate(900).then(() => {
       if (version !== generation) return;
-      locationsReady = true; $('progress').disabled = false; if (location) updateLocation(location);
+      locationsReady = true; if (location) updateLocation(location);
     }).catch(error => { console.error(error); if (version === generation) $('saved-status').textContent = '可通过目录跳转'; });
   } catch (error) {
     if (version !== generation) return;
@@ -415,10 +488,17 @@ $('typography-btn').onclick = () => togglePopover('typography'); $('theme-btn').
 $('font-smaller').onclick = () => changeSettings({ fontSize: settings.fontSize - 1 }); $('font-larger').onclick = () => changeSettings({ fontSize: settings.fontSize + 1 });
 $('font-serif').onclick = () => changeSettings({ font: 'serif' }); $('font-sans').onclick = () => changeSettings({ font: 'sans' });
 $('line-height').onchange = event => changeSettings({ lineHeight: +event.target.value });
+$('progress-mode').onchange = event => changeSettings({ progressMode: event.target.value });
 document.querySelectorAll('[data-theme]').forEach(button => button.onclick = () => changeSettings({ theme: button.dataset.theme }));
 $('spread-btn').onclick = () => changeSettings({ spread: settings.spread === 'double' ? 'single' : 'double' });
-$('progress').oninput = event => { $('percentage').textContent = `${Math.round(event.target.value / 10)}%`; event.target.style.setProperty('--progress', `${event.target.value / 10}%`); };
-$('progress').onchange = event => { if (locationsReady) display(book.locations.cfiFromPercentage(Math.min(.9999, event.target.value / 1000))); };
+$('progress').oninput = showProgressValue;
+$('progress').onchange = seekProgress;
+$('progress').onkeydown = event => {
+  if (settings.progressMode === 'pages' && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
+    event.preventDefault();
+    turn(event.key === 'ArrowLeft' || event.key === 'ArrowDown' ? -1 : 1);
+  }
+};
 $('minimize').onclick = () => window.reader.window('minimize'); $('maximize').onclick = () => window.reader.window('maximize');
 $('fullscreen-btn').onclick = () => window.reader.window('fullscreen');
 $('close-window').onclick = async () => { await flushSave(); window.reader.window('close'); };
@@ -439,7 +519,7 @@ document.addEventListener('drop', async event => {
 });
 window.addEventListener('error', event => console.error('Reader:', event.error));
 (async () => {
-  const initial = await window.reader.init(); settings = normalizeSettings(initial.settings); recent = initial.recent; syncSettings(); renderRecent();
+  const initial = await window.reader.init(); settings = normalizeSettings(initial.settings); recent = initial.recent; syncSettings(); refreshProgress(); renderRecent();
   let message = '';
   if (initial.initial) {
     try { await openBook(await window.reader.load(initial.initial)); return; }

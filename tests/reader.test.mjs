@@ -6,7 +6,9 @@ import { makeDemo, chapters } from '../scripts/demo.mjs';
 import { readEpubCover } from '../src/covers.cjs';
 
 test('invalid saved preferences cannot break the reader', () => {
-  assert.deepEqual(normalizeSettings({ fontSize: 100, lineHeight: -3, font: 'bad', theme: '__proto__', spread: 'bad' }), { fontSize: 32, lineHeight: 1.4, font: 'serif', theme: 'paper', spread: 'double' });
+  assert.deepEqual(normalizeSettings({ fontSize: 100, lineHeight: -3, font: 'bad', theme: '__proto__', spread: 'bad', progressMode: 'bad' }), { fontSize: 32, lineHeight: 1.4, font: 'serif', theme: 'paper', spread: 'double', progressMode: 'percent' });
+  assert.equal(normalizeSettings({}).progressMode, 'percent');
+  assert.equal(normalizeSettings({ progressMode: 'pages' }).progressMode, 'pages');
 });
 test('nested EPUB navigation preserves depth and resolves encoded chapter links', () => {
   const toc = flattenToc([{ label: '第一卷', href: 'text/目录.xhtml', subitems: [{ label: ' 第一章 ', href: 'text/第一章.xhtml#start' }] }]);

@@ -1,4 +1,4 @@
-export const DEFAULT_SETTINGS = Object.freeze({ fontSize: 20, lineHeight: 1.95, font: 'serif', theme: 'paper', spread: 'double' });
+export const DEFAULT_SETTINGS = Object.freeze({ fontSize: 20, lineHeight: 1.95, font: 'serif', theme: 'paper', spread: 'double', progressMode: 'percent' });
 export const THEMES = {
   paper: { name: '纸白', page: '#fffefa', ink: '#383e38', muted: '#93968d', background: '#eeeee7' },
   sepia: { name: '暖纸', page: '#f5ead5', ink: '#514532', muted: '#9f927a', background: '#e7ddc6' },
@@ -10,7 +10,8 @@ export function normalizeSettings(input = {}) {
     lineHeight: Math.max(1.4, Math.min(2.6, Number(input.lineHeight) || 1.95)),
     font: ['serif', 'sans'].includes(input.font) ? input.font : 'serif',
     theme: Object.hasOwn(THEMES, input.theme) ? input.theme : 'paper',
-    spread: input.spread === 'single' ? 'single' : 'double'
+    spread: input.spread === 'single' ? 'single' : 'double',
+    progressMode: input.progressMode === 'pages' ? 'pages' : 'percent'
   };
 }
 export function tocLabel(label) {
