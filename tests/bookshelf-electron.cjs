@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const JSZip = require('jszip');
 const { app } = require('electron');
 
 const root = path.join(__dirname, '..');
@@ -16,8 +17,14 @@ async function run() {
   const source = path.join(profile, 'original.epub');
   if (!resume) {
     await fs.copyFile(path.join(root, 'assets', '山海之间.epub'), source);
+    const illustrated = path.join(profile, 'illustrated.epub');
+    const zip = await JSZip.loadAsync(await fs.readFile(source));
+    const opf = await zip.file('OEBPS/content.opf').async('string');
+    zip.file('OEBPS/content.opf', opf.replace('</manifest>', '<item id="cover" href="cover.svg" media-type="image/svg+xml" properties="cover-image"/></manifest>'));
+    zip.file('OEBPS/cover.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="180"><rect width="120" height="180" fill="#386854"/></svg>');
+    await fs.writeFile(illustrated, await zip.generateAsync({ type: 'nodebuffer' }));
     const entries = [];
-    for (const file of [source, path.join(output, 'epub2-fixture.epub')]) {
+    for (const file of [source, illustrated]) {
       const id = createHash('sha256').update(await fs.readFile(file)).digest('hex');
       entries.push({ id, path: file, title: path.basename(file), author: '墨页' });
     }
@@ -48,25 +55,52 @@ async function run() {
     await heading(name);
   };
   const context = async () => {
-    const { x, y } = await execute(`(() => { const rect = ${element('.shelf-cover')}.getBoundingClientRect(); return { x: Math.round(rect.left + 12), y: Math.round(rect.top + 12) }; })()`);
+    const { x, y } = await execute(`(() => { const rect = ${element('.shelf-book .shelf-cover')}.getBoundingClientRect(); return { x: Math.round(rect.left + 12), y: Math.round(rect.top + 12) }; })()`);
     for (const type of ['mouseDown', 'mouseUp']) win.webContents.sendInputEvent({ type, button: 'right', x, y, clickCount: 1 });
     await wait(`${element('#shelf-menu')}.matches(':popover-open')`);
   };
   const openShelf = async () => { await click('#shelf-btn'); await wait(`${element('#shelf-dialog')}.open`); };
+  const folderCover = id => wait(`${element('.shelf-folder .shelf-cover')}.dataset.bookId === ${JSON.stringify(id)}`);
+  async function dragBook(sourceSelector, destination) {
+    const center = selector => execute(`(() => { const node = ${element(selector)}; node.scrollIntoView({block:'nearest'}); const r = node.getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()`);
+    const start = await center(sourceSelector), end = await center(destination);
+    const cdp = win.webContents.debugger;
+    cdp.attach();
+    let dragData;
+    const capture = (_event, method, params) => { if (method === 'Input.dragIntercepted') dragData = params.data; };
+    cdp.on('message', capture);
+    try {
+      await cdp.sendCommand('Input.setInterceptDrags', { enabled: true });
+      await cdp.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', ...start });
+      await cdp.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', ...start, button: 'left', buttons: 1, clickCount: 1 });
+      await pause(80);
+      await cdp.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: start.x + 14, y: start.y, button: 'left', buttons: 1 });
+      await cdp.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', ...end, button: 'left', buttons: 1 });
+      for (let i = 0; i < 50 && !dragData; i++) await pause(40);
+      assert.ok(dragData, 'dragging the cover should start a native book drag');
+      for (const type of ['dragEnter', 'dragOver', 'drop']) {
+        await cdp.sendCommand('Input.dispatchDragEvent', { type, ...end, data: dragData });
+      }
+      await cdp.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', ...end, button: 'left' });
+    } finally { cdp.off('message', capture); cdp.detach(); }
+  }
 
   if (resume) {
     const saved = await readState();
     if (saved.shelf.length) {
       await wait(`${element('#section-progress')}.textContent.includes('第 1 /')`);
       await openShelf();
-      await gridCount(saved.shelf.length);
+      await gridCount(saved.shelf.filter(book => !book.folderId).length);
     } else {
-      await wait(`${element('#shelf-dialog')}.open && ${element('#shelf-status')}.textContent.includes('空')`);
+      await wait(`${element('#shelf-dialog')}.open`);
       await gridCount(0);
     }
-    await choose('#shelf-folders', '文学随笔');
+    await wait(`document.querySelectorAll('.shelf-folder').length === ${saved.folders.length}`);
+    const members = saved.shelf.filter(book => book.folderId === saved.folders[0].id);
+    if (members.length) await folderCover(members.sort((a, b) => b.folderOrder - a.folderOrder)[0].id);
+    await click('.shelf-folder[title="文学随笔"]');
     await heading('文学随笔');
-    await gridCount(saved.shelf.length ? 1 : 0);
+    await gridCount(members.length);
     console.log('Restart preserved the shelf and folder membership.');
   } else {
     await wait(`${element('#section-progress')}.textContent.includes('第 1 /')`);
@@ -76,13 +110,19 @@ async function run() {
     await click('#folder-create');
     await nameFolder('随笔');
     await gridCount(0);
-    await choose('#shelf-folders', '未归类');
+    await choose('#shelf-folders', '全部书籍');
     await gridCount(2);
+    const [first, second] = (await readState()).shelf;
+    await dragBook('.shelf-book .shelf-cover', '.shelf-folder');
+    await gridCount(1);
+    await folderCover(first.id);
     await context();
     await choose('#move-folders', '随笔');
-    await gridCount(1);
-    await choose('#shelf-folders', '随笔');
-    await gridCount(1);
+    await gridCount(0);
+    await folderCover(second.id);
+    await wait(`!${element('.shelf-folder img')}.hidden && ${element('.shelf-folder img')}.naturalWidth === 120`);
+    await click('.shelf-folder');
+    await gridCount(2);
     await click('#folder-rename');
     await nameFolder('文学随笔');
     const folder = (await readState()).folders[0];
@@ -96,6 +136,15 @@ async function run() {
     win.webContents.send('book:external', source);
     await wait(`window.reader.shelf().then(s => s.entries[0].openedAt > ${openedAt} && s.entries[0].folderId === ${JSON.stringify(folder.id)})`);
     await openShelf();
+    await choose('#shelf-folders', '全部书籍');
+    await folderCover(second.id);
+    await click('.shelf-folder');
+    await gridCount(2);
+    await dragBook('.shelf-book .shelf-cover[data-book-id="' + second.id + '"]', '#shelf-folders button:nth-child(2)');
+    await gridCount(1);
+    await choose('#shelf-folders', '全部书籍');
+    await folderCover(first.id);
+    await click('.shelf-folder');
     await gridCount(1);
     await context();
     await click('#shelf-remove');
@@ -127,7 +176,7 @@ async function run() {
       await gridCount(remaining);
     }
     assert.equal((await readState()).shelf.length, 0);
-    console.log('Folder creation, rename, move, right-click removal and re-opening passed. Profile: ' + profile);
+    console.log('Folder covers, native drag-and-drop, folder management and reading state passed. Profile: ' + profile);
   }
   app.quit();
 }

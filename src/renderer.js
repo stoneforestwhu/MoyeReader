@@ -427,11 +427,12 @@ document.addEventListener('click', event => { if (!event.target.closest('.popove
 document.addEventListener('keydown', handleKey); window.addEventListener('resize', scheduleResize);
 window.reader.onExternal(openPath); window.reader.onMaximized(maximized => { $('maximize').textContent = maximized ? '❐' : '□'; });
 let dragDepth = 0;
-document.addEventListener('dragenter', event => { event.preventDefault(); if (event.dataTransfer.types.includes('Files')) { dragDepth++; $('drop-overlay').hidden = false; } });
-document.addEventListener('dragover', event => event.preventDefault());
-document.addEventListener('dragleave', event => { event.preventDefault(); if (--dragDepth <= 0) $('drop-overlay').hidden = true; });
+document.addEventListener('dragenter', event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); dragDepth++; $('drop-overlay').hidden = false; } });
+document.addEventListener('dragover', event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); });
+document.addEventListener('dragleave', () => { if (dragDepth > 0 && --dragDepth === 0) $('drop-overlay').hidden = true; });
 document.addEventListener('drop', async event => {
   event.preventDefault(); dragDepth = 0; $('drop-overlay').hidden = true;
+  if (!event.dataTransfer.types.includes('Files')) return;
   const file = [...event.dataTransfer.files].find(file => /\.epub$/i.test(file.name));
   if (!file) return toast('请拖入 .epub 文件');
   try { await openBook(await window.reader.drop(file)); } catch (error) { toast(error.message); }

@@ -78,6 +78,18 @@ async function loadBook(file, expectedId) {
 const shelfPath = entry => entry.isDemo ? demoPath : entry.path;
 const recentBooks = () => store.shelf.slice(0, 12);
 
+function moveToFolder(entries, bookId, folderId) {
+  const book = entries.find(entry => entry.id === bookId);
+  if (!book) throw new Error('书籍已从书架删除');
+  if ((book.folderId ?? null) === folderId) return entries;
+  let folderOrder = null;
+  if (folderId !== null) {
+    const latest = entries.reduce((max, entry) => entry.folderId === folderId ? Math.max(max, entry.folderOrder ?? 0) : max, 0);
+    folderOrder = latest + 1;
+  }
+  return entries.map(entry => entry.id === bookId ? { ...entry, folderId, folderOrder } : entry);
+}
+
 async function shelfCover(id) {
   const entry = store.shelf.find(item => item.id === id);
   if (!entry || !/^[a-f0-9]{64}$/.test(id)) return null;
@@ -117,7 +129,10 @@ async function start() {
     if (saved && typeof saved === 'object') {
       const shelf = Array.isArray(saved.shelf) ? saved.shelf : saved.recent;
       savedShelf = Array.isArray(saved.folders);
-      store = { settings: saved.settings || {}, shelf: Array.isArray(shelf) ? shelf : [], folders: savedShelf ? saved.folders : [], books: saved.books || {} };
+      // Earlier versions only recorded reading order. Freeze that order for existing folder members.
+      const entries = Array.isArray(shelf) ? shelf.map((entry, index) =>
+        entry.folderId && !Number.isFinite(entry.folderOrder) ? { ...entry, folderOrder: -1 - index } : entry) : [];
+      store = { settings: saved.settings || {}, shelf: entries, folders: savedShelf ? saved.folders : [], books: saved.books || {} };
     }
   } catch {}
   // EPUB files stay local. Documents cannot make network requests or run scripts.
@@ -166,17 +181,15 @@ async function start() {
     await updateStore(current => {
       if (folderId != null && !current.folders.some(f => f.id === id)) throw new Error('找不到这个文件夹');
       if (current.folders.some(f => f.id !== id && f.name.toLowerCase() === name.toLowerCase())) throw new Error('已存在同名文件夹');
-      if (bookId != null && !current.shelf.some(b => b.id === bookId)) throw new Error('书籍已从书架删除');
       const folders = folderId == null ? [...current.folders, { id, name }] : current.folders.map(f => f.id === id ? { id, name } : f);
-      const shelf = bookId == null ? current.shelf : current.shelf.map(b => b.id === bookId ? { ...b, folderId: id } : b);
+      const shelf = bookId == null ? current.shelf : moveToFolder(current.shelf, bookId, id);
       return { ...current, folders, shelf };
     });
     return id;
   });
   handle('shelf:move', (bookId, folderId) => updateStore(current => {
-    if (!current.shelf.some(b => b.id === bookId)) throw new Error('书籍已从书架删除');
     if (folderId !== null && !current.folders.some(f => f.id === folderId)) throw new Error('找不到这个文件夹');
-    return { ...current, shelf: current.shelf.map(b => b.id === bookId ? { ...b, folderId } : b) };
+    return { ...current, shelf: moveToFolder(current.shelf, bookId, folderId) };
   }));
   handle('shelf:remove', bookId => updateStore(current => ({
     ...current, shelf: current.shelf.filter(b => b.id !== bookId)
@@ -198,7 +211,7 @@ async function start() {
     await updateStore(current => {
       const sameBook = item => item.id === id || (entry.isDemo && item.isDemo);
       const previous = current.shelf.find(sameBook);
-      return { ...current, shelf: [{ ...entry, folderId: previous?.folderId ?? null }, ...current.shelf.filter(item => !sameBook(item))] };
+      return { ...current, shelf: [{ ...previous, ...entry, folderId: previous?.folderId ?? null }, ...current.shelf.filter(item => !sameBook(item))] };
     });
     return recentBooks();
   });

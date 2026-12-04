@@ -1,5 +1,6 @@
 const $ = id => document.getElementById(id);
 const allBooks = '*';
+const bookDragType = 'application/x-moye-shelf-book';
 const errorText = error => error.message.replace(/^Error invoking remote method '[^']+': Error: /, '');
 
 export function createBookshelf(openBook, updateRecent) {
@@ -7,6 +8,34 @@ export function createBookshelf(openBook, updateRecent) {
   const menu = $('shelf-menu'), editor = $('folder-dialog'), form = $('folder-form');
   let library = { entries: [], folders: [] }, selected = allBooks;
   let menuBook, editFolderId, editBookId, observer, revision = 0, refreshId = 0, opening = false;
+  let draggedBook = null;
+
+  function endDrag() {
+    draggedBook = null;
+    dialog.querySelectorAll('.drop-target').forEach(target => target.classList.remove('drop-target'));
+  }
+
+  function enableDrop(target, folderId) {
+    const accepts = event => draggedBook && (draggedBook.folderId ?? null) !== folderId && event.dataTransfer.types.includes(bookDragType);
+    target.ondragover = event => {
+      if (!accepts(event)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      target.classList.add('drop-target');
+    };
+    target.ondragleave = event => {
+      if (!target.contains(event.relatedTarget)) target.classList.remove('drop-target');
+    };
+    target.ondrop = event => {
+      if (!accepts(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const id = event.dataTransfer.getData(bookDragType);
+      const valid = id === draggedBook.id;
+      endDrag();
+      if (valid) editBook(() => window.reader.moveShelfBook(id, folderId));
+    };
+  }
 
   function hideMenu() {
     if (menu.matches(':popover-open')) menu.hidePopover();
@@ -14,6 +43,7 @@ export function createBookshelf(openBook, updateRecent) {
 
   function close() {
     hideMenu();
+    endDrag();
     if (editor.open) editor.close();
     if (dialog.open) dialog.close();
   }
@@ -49,6 +79,23 @@ export function createBookshelf(openBook, updateRecent) {
     return button;
   }
 
+  function coverCard(title, detail, representative) {
+    const card = $('shelf-book-template').content.firstElementChild.cloneNode(true);
+    card.querySelector('button').title = title;
+    card.querySelector('.shelf-book-title').textContent = title;
+    card.querySelector('.shelf-book-author').textContent = detail;
+    const cover = card.querySelector('.shelf-cover');
+    if (representative) {
+      cover.querySelector('.shelf-cover-title').textContent = representative.title;
+      cover.dataset.bookId = representative.id;
+      observer.observe(cover);
+    } else {
+      cover.querySelector('use').setAttribute('href', '#i-folder');
+      cover.querySelector('.shelf-cover-title').hidden = true;
+    }
+    return card;
+  }
+
   function render() {
     ++revision;
     hideMenu();
@@ -68,13 +115,16 @@ export function createBookshelf(openBook, updateRecent) {
       }
       const button = buttonFor(choice.name, () => selectFolder(choice.id));
       if (choice.id === selected) button.setAttribute('aria-current', 'true');
+      enableDrop(button, choice.id === allBooks ? null : choice.id);
       nav.append(button);
     }
     $('folder-heading').textContent = choices.find(choice => choice.id === selected).name;
     $('folder-rename').hidden = !folder;
-    const visible = selected === allBooks ? entries : entries.filter(book => (book.folderId ?? null) === selected);
-    status.textContent = visible.length ? '' : selected === allBooks ? '书架还是空的。打开 EPUB 后，书籍会自动加入这里。'
-      : folder ? '文件夹还是空的。右键点击书籍封面即可将书移到这里。' : '没有未归类的书籍。';
+    const groups = Map.groupBy(entries, entry => entry.folderId ?? null);
+    const atRoot = selected === allBooks;
+    const visible = groups.get(atRoot ? null : selected) ?? [];
+    status.textContent = visible.length || (atRoot && folders.length) ? '' : atRoot ? '书架还是空的。打开 EPUB 后，书籍会自动加入这里。'
+      : folder ? '文件夹还是空的。可将书籍拖到这个文件夹。' : '没有未归类的书籍。';
     observer = new IntersectionObserver((items, source) => {
       for (const { target, isIntersecting } of items) {
         if (!isIntersecting) continue;
@@ -89,14 +139,30 @@ export function createBookshelf(openBook, updateRecent) {
       }
     }, { root: grid, rootMargin: '100px' });
     const cards = document.createDocumentFragment();
+    if (atRoot) {
+      for (const folder of folders) {
+        const members = groups.get(folder.id) ?? [];
+        const latest = members.reduce((last, book) => !last || book.folderOrder > last.folderOrder ? book : last, null);
+        const card = coverCard(folder.name, `${members.length} 本书`, latest);
+        const button = card.querySelector('button');
+        button.className = 'shelf-folder';
+        button.setAttribute('aria-label', `打开文件夹「${folder.name}」，${members.length} 本书`);
+        button.onclick = () => selectFolder(folder.id);
+        enableDrop(button, folder.id);
+        cards.append(card);
+      }
+    }
     for (const entry of visible) {
-      const card = $('shelf-book-template').content.firstElementChild.cloneNode(true);
+      const card = coverCard(entry.title, entry.author, entry);
       const button = card.querySelector('button');
-      button.title = entry.title;
-      card.querySelector('.shelf-book-title').textContent = entry.title;
-      card.querySelector('.shelf-cover-title').textContent = entry.title;
-      card.querySelector('.shelf-book-author').textContent = entry.author;
       button.onclick = () => openEntry(entry);
+      button.draggable = true;
+      button.ondragstart = event => {
+        draggedBook = entry;
+        event.dataTransfer.setData(bookDragType, entry.id);
+        event.dataTransfer.effectAllowed = 'move';
+      };
+      button.ondragend = endDrag;
       button.oncontextmenu = event => {
         event.preventDefault();
         const rect = button.getBoundingClientRect();
@@ -109,9 +175,6 @@ export function createBookshelf(openBook, updateRecent) {
           showMenu(entry, rect.left, rect.top);
         }
       };
-      const cover = card.querySelector('.shelf-cover');
-      cover.dataset.bookId = entry.id;
-      observer.observe(cover);
       cards.append(card);
     }
     grid.replaceChildren(cards);
