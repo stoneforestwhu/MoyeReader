@@ -97,6 +97,37 @@ async function run() {
     await wait(`window.reader.shelf().then(s => s.entries[0].openedAt > ${openedAt} && s.entries[0].folderId === ${JSON.stringify(folder.id)})`);
     await openShelf();
     await gridCount(1);
+    await context();
+    await click('#shelf-remove');
+    await gridCount(0);
+    const afterRemove = await readState();
+    assert.equal(afterRemove.shelf.length, 1);
+    const id = createHash('sha256').update(await fs.readFile(source)).digest('hex');
+    assert.equal(afterRemove.books[id].bookmarks.length, 1);
+    assert.ok(afterRemove.books[id].position);
+    assert.equal(await execute('window.reader.init().then(s => s.recent.length)'), 1);
+    win.webContents.send('book:external', source);
+    await wait(`window.reader.shelf().then(s => s.entries.length === 2)`);
+    assert.equal((await readState()).books[id].bookmarks.length, 1);
+    await openShelf();
+    await choose('#shelf-folders', '未归类');
+    await gridCount(2);
+    await context();
+    await click('#move-new');
+    await nameFolder('短篇');
+    await gridCount(1);
+    await context();
+    await choose('#move-folders', '未归类');
+    await gridCount(0);
+    await choose('#shelf-folders', '全部书籍');
+    await gridCount(2);
+    for (const remaining of [1, 0]) {
+      await context();
+      await click('#shelf-remove');
+      await gridCount(remaining);
+    }
+    assert.equal((await readState()).shelf.length, 0);
+    console.log('Folder creation, rename, move, right-click removal and re-opening passed. Profile: ' + profile);
   }
   app.quit();
 }

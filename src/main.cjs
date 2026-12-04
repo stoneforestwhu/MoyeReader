@@ -178,6 +178,9 @@ async function start() {
     if (folderId !== null && !current.folders.some(f => f.id === folderId)) throw new Error('找不到这个文件夹');
     return { ...current, shelf: current.shelf.map(b => b.id === bookId ? { ...b, folderId } : b) };
   }));
+  handle('shelf:remove', bookId => updateStore(current => ({
+    ...current, shelf: current.shelf.filter(b => b.id !== bookId)
+  })));
   handle('book:shelf-open', id => {
     const entry = store.shelf.find(item => item.id === id);
     if (!entry) throw new Error('找不到这本书的阅读记录');

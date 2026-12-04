@@ -183,6 +183,7 @@ export function createBookshelf(openBook, updateRecent) {
       (editor.open ? $('folder-error') : status).textContent = errorText(error);
     } finally { submit.disabled = false; }
   };
+  $('shelf-remove').onclick = () => editBook(() => window.reader.removeShelfBook(menuBook.id));
   $('move-new').onclick = () => editFolder(null, menuBook.id);
   $('folder-create').onclick = () => editFolder(null);
   $('folder-rename').onclick = () => editFolder(library.folders.find(f => f.id === selected));

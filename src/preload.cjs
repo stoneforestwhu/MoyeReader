@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('reader', {
   shelf: () => invoke('book:shelf'),
   saveFolder: (folderId, name, bookId) => invoke('shelf:folder', folderId, name, bookId),
   moveShelfBook: (bookId, folderId) => invoke('shelf:move', bookId, folderId),
+  removeShelfBook: bookId => invoke('shelf:remove', bookId),
   openShelfBook: id => invoke('book:shelf-open', id),
   shelfCover: id => invoke('book:shelf-cover', id),
   drop: file => invoke('book:load', webUtils.getPathForFile(file)),
