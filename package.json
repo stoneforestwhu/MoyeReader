@@ -15,14 +15,14 @@
     "pack": "npm run build && electron-builder --win dir",
     "dist": "npm run build && electron-builder --win portable"
   },
-  "dependencies": {"epubjs": "0.3.93", "jszip": "3.10.1"},
+  "dependencies": {"@xmldom/xmldom": "0.8.15", "epubjs": "0.3.93", "jszip": "3.10.1"},
   "overrides": {"@xmldom/xmldom": "0.8.15"},
   "devDependencies": {"electron": "45.2.3", "electron-builder": "26.18.0", "esbuild": "0.28.2"},
   "build": {
     "appId": "com.moye.reader",
     "asar": true,
     "directories": {"output": "release"},
-    "files": ["src/main.cjs", "src/preload.cjs", "dist/**/*", "assets/**/*", "package.json"],
+    "files": ["src/main.cjs", "src/preload.cjs", "src/covers.cjs", "dist/**/*", "assets/**/*", "package.json"],
     "win": {"target": "portable", "icon": "assets/icon.ico", "signAndEditExecutable": false, "artifactName": "Moye-Reader-${version}-${arch}.${ext}"},
     "portable": {"splashImage": null}
   }
