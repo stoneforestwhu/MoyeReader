@@ -77,16 +77,19 @@
     <div class="shelf-body">
       <nav id="shelf-folders" aria-label="书架文件夹"></nav>
       <section class="shelf-contents" aria-labelledby="folder-heading">
-        <header class="folder-header"><h3 id="folder-heading">全部书籍</h3><button id="folder-rename" class="shelf-secondary" hidden>重命名</button></header>
+        <header class="folder-header"><button id="folder-up" class="shelf-secondary" hidden>上一级</button><h3 id="folder-heading">全部书籍</h3><button id="folder-rename" class="shelf-secondary" hidden>重命名</button></header>
         <p id="shelf-status" class="shelf-status" role="status"></p>
         <ul id="shelf-grid" class="shelf-grid"></ul>
       </section>
     </div>
-    <div id="shelf-menu" popover="auto" role="group" aria-label="书籍操作">
-      <div class="menu-label">移动到</div>
-      <div id="move-folders"></div>
-      <button id="move-new">新建文件夹…</button>
-      <button id="shelf-remove">从书架删除</button>
+    <div id="shelf-menu" popover="auto" role="group" aria-label="书架操作">
+      <div id="book-menu-actions">
+        <div class="menu-label">移动到</div>
+        <div id="move-folders"></div>
+        <button id="move-new">新建文件夹…</button>
+        <button id="shelf-remove">从书架删除</button>
+      </div>
+      <button id="shelf-remove-folder" hidden>删除文件夹</button>
     </div>
     <dialog id="folder-dialog" aria-labelledby="folder-prompt">
       <form id="folder-form">

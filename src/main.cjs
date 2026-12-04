@@ -4,6 +4,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { readEpubCover } = require('./covers.cjs');
+const { moveToFolder, saveFolder, removeFolder } = require('./shelf-folders.cjs');
 
 let win;
 let store = { settings: {}, shelf: [], folders: [], books: {} };
@@ -77,18 +78,6 @@ async function loadBook(file, expectedId) {
 
 const shelfPath = entry => entry.isDemo ? demoPath : entry.path;
 const recentBooks = () => store.shelf.slice(0, 12);
-
-function moveToFolder(entries, bookId, folderId) {
-  const book = entries.find(entry => entry.id === bookId);
-  if (!book) throw new Error('书籍已从书架删除');
-  if ((book.folderId ?? null) === folderId) return entries;
-  let folderOrder = null;
-  if (folderId !== null) {
-    const latest = entries.reduce((max, entry) => entry.folderId === folderId ? Math.max(max, entry.folderOrder ?? 0) : max, 0);
-    folderOrder = latest + 1;
-  }
-  return entries.map(entry => entry.id === bookId ? { ...entry, folderId, folderOrder } : entry);
-}
 
 async function shelfCover(id) {
   const entry = store.shelf.find(item => item.id === id);
@@ -174,19 +163,16 @@ async function start() {
     await writeQueue.catch(() => {});
     return { entries: store.shelf, folders: store.folders };
   });
-  handle('shelf:folder', async (folderId, input, bookId) => {
-    const name = typeof input === 'string' ? input.trim() : '';
-    if (!name || name.length > 60) throw new Error('请输入 1 至 60 个字符的文件夹名称');
-    const id = folderId ?? crypto.randomUUID();
+  handle('shelf:folder', async (folderId, name, bookId, parentId) => {
+    let id;
     await updateStore(current => {
-      if (folderId != null && !current.folders.some(f => f.id === id)) throw new Error('找不到这个文件夹');
-      if (current.folders.some(f => f.id !== id && f.name.toLowerCase() === name.toLowerCase())) throw new Error('已存在同名文件夹');
-      const folders = folderId == null ? [...current.folders, { id, name }] : current.folders.map(f => f.id === id ? { id, name } : f);
-      const shelf = bookId == null ? current.shelf : moveToFolder(current.shelf, bookId, id);
-      return { ...current, folders, shelf };
+      const result = saveFolder(current, folderId, name, bookId, parentId);
+      id = result.folder.id;
+      return result.state;
     });
     return id;
   });
+  handle('shelf:remove-folder', id => updateStore(current => removeFolder(current, id)));
   handle('shelf:move', (bookId, folderId) => updateStore(current => {
     if (folderId !== null && !current.folders.some(f => f.id === folderId)) throw new Error('找不到这个文件夹');
     return { ...current, shelf: moveToFolder(current.shelf, bookId, folderId) };

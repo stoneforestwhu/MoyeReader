@@ -54,8 +54,8 @@ async function run() {
     await click('#folder-form button[type=submit]');
     await heading(name);
   };
-  const context = async () => {
-    const { x, y } = await execute(`(() => { const rect = ${element('.shelf-book .shelf-cover')}.getBoundingClientRect(); return { x: Math.round(rect.left + 12), y: Math.round(rect.top + 12) }; })()`);
+  const context = async (selector = '.shelf-book .shelf-cover') => {
+    const { x, y } = await execute(`(() => { const rect = ${element(selector)}.getBoundingClientRect(); return { x: Math.round(rect.left + 12), y: Math.round(rect.top + 12) }; })()`);
     for (const type of ['mouseDown', 'mouseUp']) win.webContents.sendInputEvent({ type, button: 'right', x, y, clickCount: 1 });
     await wait(`${element('#shelf-menu')}.matches(':popover-open')`);
   };
@@ -95,18 +95,64 @@ async function run() {
       await wait(`${element('#shelf-dialog')}.open`);
       await gridCount(0);
     }
-    await wait(`document.querySelectorAll('.shelf-folder').length === ${saved.folders.length}`);
-    const members = saved.shelf.filter(book => book.folderId === saved.folders[0].id);
-    if (members.length) await folderCover(members.sort((a, b) => b.folderOrder - a.folderOrder)[0].id);
-    await click('.shelf-folder[title="文学随笔"]');
-    await heading('文学随笔');
-    await gridCount(members.length);
+    async function verifyLevel(parentId) {
+      const children = saved.folders.filter(f => (f.parentId ?? null) === parentId);
+      const books = saved.shelf.filter(b => (b.folderId ?? null) === parentId);
+      await gridCount(books.length);
+      await wait(`document.querySelectorAll('.shelf-folder').length === ${children.length}`);
+      assert.deepEqual(await execute("Array.from(document.querySelectorAll('.shelf-book .shelf-cover'), cover => cover.dataset.bookId).sort()"), books.map(b => b.id).sort());
+      for (const child of children) {
+        await execute(`Array.from(document.querySelectorAll('.shelf-folder')).find(b => b.title === ${JSON.stringify(child.name)}).click()`);
+        await heading(child.name);
+        await verifyLevel(child.id);
+        await click('#folder-up');
+      }
+    }
+    await verifyLevel(null);
     console.log('Restart preserved the shelf and folder membership.');
   } else {
     await wait(`${element('#section-progress')}.textContent.includes('第 1 /')`);
     await click('#bookmark-btn');
     await openShelf();
     await gridCount(2);
+    for (const name of ['文学', '散文', '游记']) {
+      await click('#folder-create');
+      await nameFolder(name);
+    }
+    await choose('#shelf-folders', '全部书籍');
+    await gridCount(2);
+    await context();
+    await choose('#move-folders', '文学 / 散文');
+    await gridCount(1);
+    await context();
+    await choose('#move-folders', '文学 / 散文 / 游记');
+    await gridCount(0);
+    await click('.shelf-folder[title="文学"]');
+    await heading('文学');
+    await context('.shelf-folder[title="散文"] .shelf-cover');
+    await click('#shelf-remove-folder');
+    await gridCount(1);
+    await click('.shelf-folder[title="游记"]');
+    await heading('游记');
+    await gridCount(1);
+    await click('#folder-up');
+    await heading('文学');
+    const promoted = await readState();
+    const literature = promoted.folders.find(f => f.name === '文学');
+    const travel = promoted.folders.find(f => f.name === '游记');
+    assert.equal(travel.parentId, literature.id);
+    assert.deepEqual(promoted.shelf.map(b => b.folderId), [literature.id, travel.id]);
+    const nestedProfile = path.join(profile, 'nested-copy');
+    await fs.mkdir(nestedProfile);
+    await fs.copyFile(statePath, path.join(nestedProfile, 'reader-state.json'));
+    await click('#folder-up');
+    await heading('全部书籍');
+    for (const [name, count] of [['文学', 1], ['游记', 2]]) {
+      await context(`.shelf-folder[title="${name}"] .shelf-cover`);
+      await click('#shelf-remove-folder');
+      await gridCount(count);
+    }
+    assert.equal((await readState()).folders.length, 0);
     await click('#folder-create');
     await nameFolder('随笔');
     await gridCount(0);
