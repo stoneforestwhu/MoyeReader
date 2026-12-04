@@ -58,6 +58,7 @@
         <div class="page-area"><button id="prev-page" class="page-turn prev" title="上一页（←）" aria-label="上一页"><svg><use href="#i-left"/></svg></button><div class="paper" id="paper"><div class="paper-running"><span id="running-title">山海之间</span><span>MOYE READER</span></div><div id="viewer" aria-label="电子书正文"></div><div class="paper-center" id="paper-center"></div><div class="paper-footer"><span id="page-chapter">把时间留给阅读</span><span id="page-number">—</span></div></div><button id="next-page" class="page-turn next" title="下一页（→）" aria-label="下一页"><svg><use href="#i-right"/></svg></button></div>
         <div class="reading-bottomline"><span id="section-progress">正在排版…</span><span>文字之外，别无纷扰</span></div>
         <div id="loading" class="loading"><div class="loader"></div><p id="loading-label">翻开新的一页…</p></div>
+        <div id="empty-reader" class="error-panel" hidden><svg><use href="#i-book"/></svg><h2>打开一本书，开始阅读</h2><button id="empty-open" class="open-button">选择 EPUB</button></div>
         <div id="error-panel" class="error-panel" hidden><svg><use href="#i-book"/></svg><h2>这本书暂时无法打开</h2><p id="error-message"></p><button id="retry-open" class="open-button">选择其他 EPUB</button><button id="open-demo" class="text-button">打开示例书籍</button></div>
       </div>
       <footer class="progress-footer"><button id="chapter-prev" class="icon-button small" title="上一章" aria-label="上一章"><svg><use href="#i-left"/></svg></button><span class="progress-caption">阅读进度</span><input id="progress" type="range" min="0" max="1000" step="1" value="0" aria-label="阅读进度" disabled/><span id="percentage">0%</span><button id="chapter-next" class="icon-button small" title="下一章" aria-label="下一章"><svg><use href="#i-right"/></svg></button><span class="footer-divider"></span><span class="saved-status" id="saved-status">进度自动保存</span></footer>
@@ -69,11 +70,32 @@
   <dialog id="shelf-dialog" class="shelf-dialog" aria-labelledby="shelf-title">
     <header class="shelf-header">
       <h2 id="shelf-title">我的书架</h2>
+      <button id="folder-create" class="shelf-secondary">新建文件夹</button>
       <button id="shelf-open" class="open-button"><svg aria-hidden="true"><use href="#i-folder"/></svg>打开书籍</button>
       <button id="shelf-close" class="icon-button" aria-label="关闭书架" title="关闭书架" autofocus><svg aria-hidden="true"><use href="#i-x"/></svg></button>
     </header>
-    <p id="shelf-status" class="shelf-status" role="status"></p>
-    <ul id="shelf-grid" class="shelf-grid"></ul>
+    <div class="shelf-body">
+      <nav id="shelf-folders" aria-label="书架文件夹"></nav>
+      <section class="shelf-contents" aria-labelledby="folder-heading">
+        <header class="folder-header"><h3 id="folder-heading">全部书籍</h3><button id="folder-rename" class="shelf-secondary" hidden>重命名</button></header>
+        <p id="shelf-status" class="shelf-status" role="status"></p>
+        <ul id="shelf-grid" class="shelf-grid"></ul>
+      </section>
+    </div>
+    <div id="shelf-menu" popover="auto" role="group" aria-label="书籍操作">
+      <div class="menu-label">移动到</div>
+      <div id="move-folders"></div>
+      <button id="move-new">新建文件夹…</button>
+    </div>
+    <dialog id="folder-dialog" aria-labelledby="folder-prompt">
+      <form id="folder-form">
+        <h2 id="folder-prompt">新建文件夹</h2>
+        <label for="folder-name">文件夹名称</label>
+        <input id="folder-name" maxlength="60" autocomplete="off" required />
+        <p id="folder-error" role="alert"></p>
+        <div class="folder-actions"><button type="button" id="folder-cancel" class="shelf-secondary">取消</button><button type="submit" class="open-button">保存</button></div>
+      </form>
+    </dialog>
   </dialog>
   <template id="shelf-book-template">
     <li><button class="shelf-book">

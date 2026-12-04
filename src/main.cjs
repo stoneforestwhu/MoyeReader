@@ -6,7 +6,8 @@ const { pathToFileURL } = require('node:url');
 const { readEpubCover } = require('./covers.cjs');
 
 let win;
-let store = { settings: {}, shelf: [], books: {} };
+let store = { settings: {}, shelf: [], folders: [], books: {} };
+let savedShelf = false;
 let pendingFile = process.argv.find(arg => arg.toLowerCase().endsWith('.epub'));
 let writeQueue = Promise.resolve();
 let coverQueue = Promise.resolve();
@@ -27,13 +28,15 @@ else {
   app.whenReady().then(start);
 }
 
-function persist() {
-  const snapshot = JSON.stringify(store);
+function updateStore(change) {
   writeQueue = writeQueue.catch(() => {}).then(async () => {
+    const next = change(store);
     const target = path.join(app.getPath('userData'), 'reader-state.json');
     const temp = target + '.tmp';
-    await fs.writeFile(temp, snapshot, 'utf8');
+    await fs.writeFile(temp, JSON.stringify(next), 'utf8');
     await fs.rename(temp, target);
+    store = next;
+    savedShelf = true;
   });
   return writeQueue;
 }
@@ -64,10 +67,12 @@ async function readBook(file) {
 
 async function loadBook(file, expectedId) {
   const { id, data } = await readBook(file);
-  if (expectedId && id !== expectedId) throw new Error('原文件内容已更改，请通过“打开书籍”重新选择');
   file = path.resolve(file);
+  const isDemo = file === demoPath;
+  const oldDemo = isDemo && store.shelf.find(entry => entry.isDemo);
+  if (expectedId && id !== expectedId && oldDemo?.id !== expectedId) throw new Error('原文件内容已更改，请通过“打开书籍”重新选择');
   opened.set(id, file);
-  return { id, bytes: new Uint8Array(data), name: path.basename(file, '.epub'), isDemo: file === demoPath, state: store.books[id] || {} };
+  return { id, bytes: new Uint8Array(data), name: path.basename(file, '.epub'), isDemo, state: store.books[id] || store.books[oldDemo?.id] || {} };
 }
 
 const shelfPath = entry => entry.isDemo ? demoPath : entry.path;
@@ -111,7 +116,8 @@ async function start() {
     const saved = JSON.parse(await fs.readFile(path.join(app.getPath('userData'), 'reader-state.json'), 'utf8'));
     if (saved && typeof saved === 'object') {
       const shelf = Array.isArray(saved.shelf) ? saved.shelf : saved.recent;
-      store = { settings: saved.settings || {}, shelf: Array.isArray(shelf) ? shelf : [], books: saved.books || {} };
+      savedShelf = Array.isArray(saved.folders);
+      store = { settings: saved.settings || {}, shelf: Array.isArray(shelf) ? shelf : [], folders: savedShelf ? saved.folders : [], books: saved.books || {} };
     }
   } catch {}
   // EPUB files stay local. Documents cannot make network requests or run scripts.
@@ -141,7 +147,7 @@ async function start() {
 
   handle('app:init', () => {
     const last = store.shelf[0];
-    return { settings: store.settings, recent: recentBooks(), initial: pendingFile || (last ? shelfPath(last) : demoPath) };
+    return { settings: store.settings, recent: recentBooks(), initial: pendingFile || (last ? shelfPath(last) : savedShelf ? null : demoPath) };
   });
   handle('book:open-dialog', async () => {
     const result = await dialog.showOpenDialog(win, { title: '打开 EPUB 电子书', filters: [{ name: 'EPUB 电子书', extensions: ['epub'] }], properties: ['openFile'] });
@@ -149,7 +155,29 @@ async function start() {
   });
   handle('book:load', file => loadBook(file));
   handle('book:demo', () => loadBook(demoPath));
-  handle('book:shelf', () => store.shelf);
+  handle('book:shelf', async () => {
+    await writeQueue.catch(() => {});
+    return { entries: store.shelf, folders: store.folders };
+  });
+  handle('shelf:folder', async (folderId, input, bookId) => {
+    const name = typeof input === 'string' ? input.trim() : '';
+    if (!name || name.length > 60) throw new Error('请输入 1 至 60 个字符的文件夹名称');
+    const id = folderId ?? crypto.randomUUID();
+    await updateStore(current => {
+      if (folderId != null && !current.folders.some(f => f.id === id)) throw new Error('找不到这个文件夹');
+      if (current.folders.some(f => f.id !== id && f.name.toLowerCase() === name.toLowerCase())) throw new Error('已存在同名文件夹');
+      if (bookId != null && !current.shelf.some(b => b.id === bookId)) throw new Error('书籍已从书架删除');
+      const folders = folderId == null ? [...current.folders, { id, name }] : current.folders.map(f => f.id === id ? { id, name } : f);
+      const shelf = bookId == null ? current.shelf : current.shelf.map(b => b.id === bookId ? { ...b, folderId: id } : b);
+      return { ...current, folders, shelf };
+    });
+    return id;
+  });
+  handle('shelf:move', (bookId, folderId) => updateStore(current => {
+    if (!current.shelf.some(b => b.id === bookId)) throw new Error('书籍已从书架删除');
+    if (folderId !== null && !current.folders.some(f => f.id === folderId)) throw new Error('找不到这个文件夹');
+    return { ...current, shelf: current.shelf.map(b => b.id === bookId ? { ...b, folderId } : b) };
+  }));
   handle('book:shelf-open', id => {
     const entry = store.shelf.find(item => item.id === id);
     if (!entry) throw new Error('找不到这本书的阅读记录');
@@ -164,17 +192,19 @@ async function start() {
     if (!opened.has(id)) throw new Error('书籍尚未打开');
     const file = opened.get(id);
     const entry = { id, path: file, title: String(metadata.title || path.basename(file)).slice(0, 300), author: String(metadata.author || '').slice(0, 300), openedAt: Date.now(), isDemo: file === demoPath };
-    store.shelf = [entry, ...store.shelf.filter(item => item.id !== id && !(entry.isDemo && item.isDemo))];
-    await persist();
+    await updateStore(current => {
+      const sameBook = item => item.id === id || (entry.isDemo && item.isDemo);
+      const previous = current.shelf.find(sameBook);
+      return { ...current, shelf: [{ ...entry, folderId: previous?.folderId ?? null }, ...current.shelf.filter(item => !sameBook(item))] };
+    });
     return recentBooks();
   });
   handle('book:save', async (id, state) => {
     if (!opened.has(id) || !state || typeof state !== 'object') throw new Error('阅读状态无效');
     if (JSON.stringify(state).length > 200000) throw new Error('阅读状态过大');
-    store.books[id] = state;
-    await persist();
+    await updateStore(current => ({ ...current, books: { ...current.books, [id]: state } }));
   });
-  handle('settings:save', async settings => { store.settings = settings; await persist(); });
+  handle('settings:save', settings => updateStore(current => ({ ...current, settings })));
   handle('window:action', action => {
     if (action === 'minimize') win.minimize();
     if (action === 'maximize') win.isMaximized() ? win.unmaximize() : win.maximize();
@@ -185,11 +215,10 @@ async function start() {
 }
 
 app.on('window-all-closed', () => app.quit());
+let flushed = null;
 app.on('before-quit', event => {
-  if (writeQueue) {
-    event.preventDefault();
-    const queued = writeQueue;
-    writeQueue = null;
-    queued.finally(() => app.quit());
-  }
+  if (flushed === writeQueue) return;
+  event.preventDefault();
+  const pending = writeQueue;
+  pending.catch(() => {}).then(() => { flushed = pending; app.quit(); });
 });

@@ -1,3 +1,4 @@
+import { createBookshelf } from './bookshelf.js';
 import ePub from 'epubjs';
 import PaginatedManager from './paginated-manager.js';
 import { normalizeSettings, THEMES, tocLabel, flattenToc, chapterForHref, excerptParts, sanitizeDocument } from './core.mjs';
@@ -6,7 +7,9 @@ const $ = id => document.getElementById(id);
 let settings = normalizeSettings(), recent = [], book, rendition, record, location, toc = [], tocTree = [];
 let generation = 0, searchGeneration = 0, saveTimer, toastTimer, resizeTimer, highlight, turning = false;
 let locationsReady = false, loading = false, currentTitle = '', currentAuthor = '';
-let shelfView = 0, shelfObserver, openingShelfBook = false;
+const bookshelf = createBookshelf(async data => {
+  if (record?.id !== data.id || !location || loading) await openBook(data);
+}, entries => { recent = entries; renderRecent(); });
 const fontFamilies = { serif: '"Source Han Serif SC", "Noto Serif CJK SC", "SimSun", serif', sans: '"Microsoft YaHei", sans-serif' };
 const collapsedToc = new Set();
 
@@ -252,68 +255,6 @@ function renderRecent() {
     b.addEventListener('click', async () => { closePopovers(); await openPath(item.path); }); $('recent-list').append(b);
   });
 }
-async function showShelf() {
-  const dialog = $('shelf-dialog'), grid = $('shelf-grid'), status = $('shelf-status');
-  const view = ++shelfView;
-  closePopovers();
-  shelfObserver?.disconnect();
-  grid.replaceChildren();
-  status.textContent = '正在读取书架…';
-  dialog.showModal();
-  try {
-    const entries = await window.reader.shelf();
-    if (!dialog.open || view !== shelfView) return;
-    status.textContent = entries.length ? '' : '书架还是空的。打开 EPUB 后，书籍会自动加入这里。';
-    const observer = new IntersectionObserver(items => {
-      for (const { target, isIntersecting } of items) {
-        if (!isIntersecting) continue;
-        observer.unobserve(target);
-        const image = target.querySelector('img');
-        window.reader.shelfCover(target.dataset.bookId).then(async url => {
-          if (!url || !target.isConnected || !dialog.open) return;
-          image.src = url;
-          await image.decode();
-          image.hidden = false;
-        }).catch(() => {});
-      }
-    }, { root: grid, rootMargin: '100px' });
-    shelfObserver = observer;
-    const cards = document.createDocumentFragment();
-    for (const entry of entries) {
-      const card = $('shelf-book-template').content.firstElementChild.cloneNode(true);
-      const button = card.querySelector('button');
-      button.title = entry.title;
-      card.querySelector('.shelf-book-title').textContent = entry.title;
-      card.querySelector('.shelf-cover-title').textContent = entry.title;
-      card.querySelector('.shelf-book-author').textContent = entry.author;
-      button.addEventListener('click', () => openShelfBook(entry));
-      const cover = card.querySelector('.shelf-cover');
-      cover.dataset.bookId = entry.id;
-      observer.observe(cover);
-      cards.append(card);
-    }
-    grid.append(cards);
-  } catch (error) {
-    console.error(error);
-    if (dialog.open && view === shelfView) status.textContent = '读取书架失败，请关闭后重试。';
-  }
-}
-async function openShelfBook(entry) {
-  if (openingShelfBook) return;
-  const dialog = $('shelf-dialog'), status = $('shelf-status'), view = shelfView;
-  openingShelfBook = true;
-  status.textContent = `正在打开《${entry.title}》…`;
-  try {
-    const data = await window.reader.openShelfBook(entry.id);
-    if (!dialog.open || view !== shelfView) return;
-    if (record?.id === data.id && location && !loading) dialog.close();
-    else await openBook(data);
-  } catch (error) {
-    if (dialog.open && view === shelfView) status.textContent = error.message.replace(/^Error invoking remote method '[^']+': Error: /, '');
-  } finally {
-    openingShelfBook = false;
-  }
-}
 async function openPath(path) {
   try { await openBook(await window.reader.load(path)); }
   catch (error) { toast(error.message.replace(/^Error invoking remote method '[^']+': Error: /, '')); }
@@ -327,7 +268,8 @@ async function openDialog() {
   }
 }
 async function openBook(data) {
-  if ($('shelf-dialog').open) $('shelf-dialog').close();
+  bookshelf.close();
+  $('empty-reader').hidden = true;
   await flushSave(); const version = ++generation; ++searchGeneration; loading = true; locationsReady = false; location = null; highlight = null;
   $('loading').hidden = false; $('loading-label').textContent = '翻开新的一页…'; $('error-panel').hidden = true; $('progress').disabled = true;
   $('search-results').replaceChildren(); $('search-status').textContent = '输入文字，按 Enter 查找'; $('toc-filter').value = '';
@@ -441,7 +383,7 @@ async function search() {
 function handleKey(event) {
   const key = event.key.toLowerCase(), modifier = event.ctrlKey || event.metaKey;
   if ($('shelf-dialog').open) {
-    if (modifier && key === 'o') { event.preventDefault(); openDialog(); }
+    if (modifier && key === 'o' && !$('folder-dialog').open) { event.preventDefault(); openDialog(); }
     return;
   }
   if (modifier && ['o', 'f', 'd', 'b'].includes(key)) {
@@ -459,10 +401,8 @@ function handleKey(event) {
   if (key === '/') { event.preventDefault(); switchTab('toc'); $('toc-filter').focus(); }
 }
 
-$('open-btn').onclick = $('retry-open').onclick = $('recent-open').onclick = $('shelf-open').onclick = openDialog;
-$('shelf-btn').onclick = showShelf;
-$('shelf-close').onclick = () => $('shelf-dialog').close();
-$('shelf-dialog').addEventListener('close', () => { if (!$('shelf-dialog').open) shelfObserver?.disconnect(); });
+$('open-btn').onclick = $('retry-open').onclick = $('recent-open').onclick = $('empty-open').onclick = $('shelf-open').onclick = openDialog;
+$('shelf-btn').onclick = () => { closePopovers(); bookshelf.show(); };
 $('open-demo').onclick = async () => openBook(await window.reader.demo());
 $('prev-page').onclick = () => turn(-1); $('next-page').onclick = () => turn(1);
 $('chapter-prev').onclick = () => chapterTurn(-1); $('chapter-next').onclick = () => chapterTurn(1);
@@ -499,6 +439,14 @@ document.addEventListener('drop', async event => {
 window.addEventListener('error', event => console.error('Reader:', event.error));
 (async () => {
   const initial = await window.reader.init(); settings = normalizeSettings(initial.settings); recent = initial.recent; syncSettings(); renderRecent();
-  try { await openBook(await window.reader.load(initial.initial)); }
-  catch (error) { console.error(error); toast('上次的书籍已移动，已打开示例读物'); await openBook(await window.reader.demo()); }
+  let message = '';
+  if (initial.initial) {
+    try { await openBook(await window.reader.load(initial.initial)); return; }
+    catch (error) { console.error(error); message = '上次的书籍已移动或无法访问，请重新选择文件。'; }
+  }
+  $('loading').hidden = true;
+  $('empty-reader').hidden = false;
+  $('book-title').textContent = $('toolbar-title').textContent = '尚未打开书籍';
+  await bookshelf.show();
+  if (message) $('shelf-status').textContent = message;
 })();
