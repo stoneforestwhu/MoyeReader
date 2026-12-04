@@ -13,8 +13,11 @@ export function normalizeSettings(input = {}) {
     spread: input.spread === 'single' ? 'single' : 'double'
   };
 }
+export function tocLabel(label) {
+  return String(label || '').trim() || '未命名章节';
+}
 export function flattenToc(items, depth = 0) {
-  return (items || []).flatMap(item => [{ label: String(item.label || '未命名章节').trim(), href: item.href, depth }, ...flattenToc(item.subitems, depth + 1)]);
+  return (items || []).flatMap(item => [{ label: tocLabel(item.label), href: item.href, depth }, ...flattenToc(item.subitems, depth + 1)]);
 }
 export function cleanHref(href = '') {
   try { return decodeURIComponent(href.split('#')[0]).replace(/^\.\//, '').replace(/^\//, ''); } catch { return href.split('#')[0]; }

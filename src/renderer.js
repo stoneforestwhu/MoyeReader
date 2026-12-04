@@ -1,12 +1,13 @@
 import ePub from 'epubjs';
 import PaginatedManager from './paginated-manager.js';
-import { normalizeSettings, THEMES, flattenToc, chapterForHref, excerptParts, sanitizeDocument } from './core.mjs';
+import { normalizeSettings, THEMES, tocLabel, flattenToc, chapterForHref, excerptParts, sanitizeDocument } from './core.mjs';
 
 const $ = id => document.getElementById(id);
-let settings = normalizeSettings(), recent = [], book, rendition, record, location, toc = [];
+let settings = normalizeSettings(), recent = [], book, rendition, record, location, toc = [], tocTree = [];
 let generation = 0, searchGeneration = 0, saveTimer, toastTimer, resizeTimer, highlight, turning = false;
 let locationsReady = false, loading = false, currentTitle = '', currentAuthor = '';
 const fontFamilies = { serif: '"Source Han Serif SC", "Noto Serif CJK SC", "SimSun", serif', sans: '"Microsoft YaHei", sans-serif' };
+const collapsedToc = new Set();
 
 function toast(message) {
   $('toast').textContent = message; $('toast').hidden = false;
@@ -76,24 +77,89 @@ function scheduleResize() {
 }
 function renderToc() {
   const filter = $('toc-filter').value.trim().toLocaleLowerCase();
-  $('toc-list').replaceChildren();
-  const items = toc.filter(item => !filter || item.label.toLocaleLowerCase().includes(filter));
-  for (const item of items) {
-    const row = document.createElement('button'); row.className = 'toc-item'; row.style.setProperty('--depth', item.depth);
-    row.style.paddingLeft = `${11 + item.depth * 14}px`;
-    const label = document.createElement('span'); label.className = 'toc-name'; label.textContent = item.label;
-    const number = document.createElement('span'); number.className = 'toc-index';
-    const section = book?.spine.get(item.href); number.textContent = section ? String(section.index + 1).padStart(2, '0') : '';
-    row.append(label, number); row.dataset.href = item.href;
-    row.addEventListener('click', () => display(item.href)); $('toc-list').append(row);
+  let groupId = 0;
+  function renderEntries(items, depth = 0, showAll = !filter) {
+    if (!items?.length) return null;
+    const list = document.createElement('ul');
+    list.className = 'toc-entries';
+    for (const item of items) {
+      const title = tocLabel(item.label);
+      const matches = showAll || title.toLocaleLowerCase().includes(filter);
+      const children = renderEntries(item.subitems, depth + 1, matches);
+      if (!children && (!matches || !item.href)) continue;
+
+      const entry = document.createElement('li');
+      entry.className = 'toc-entry';
+      const row = document.createElement('div');
+      row.className = 'toc-row';
+      row.style.setProperty('--depth', depth);
+      const label = document.createElement('span');
+      label.className = 'toc-name';
+      label.textContent = title;
+
+      if (children) {
+        children.id = `toc-group-${++groupId}`;
+        const toggle = document.createElement('button');
+        toggle.className = item.href ? 'toc-toggle' : 'toc-toggle toc-item';
+        toggle.setAttribute('aria-controls', children.id);
+        if (item.href) toggle.setAttribute('aria-label', `${title}的子章节`);
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        const icon = document.createElementNS(svg.namespaceURI, 'use');
+        svg.setAttribute('aria-hidden', 'true');
+        icon.setAttribute('href', '#i-right');
+        svg.append(icon);
+        toggle.append(svg);
+        if (!item.href) toggle.append(label);
+
+        function setExpanded(expanded) {
+          children.hidden = !expanded;
+          toggle.setAttribute('aria-expanded', String(expanded));
+          toggle.title = expanded ? '折叠子章节' : '展开子章节';
+        }
+        setExpanded(!!filter || !collapsedToc.has(item));
+        toggle.addEventListener('click', () => {
+          const expanded = children.hidden;
+          setExpanded(expanded);
+          if (!filter) {
+            if (expanded) collapsedToc.delete(item);
+            else collapsedToc.add(item);
+          }
+        });
+        row.append(toggle);
+      }
+
+      if (item.href) {
+        const jump = document.createElement('button');
+        jump.className = 'toc-item';
+        jump.dataset.href = item.href;
+        const number = document.createElement('span');
+        number.className = 'toc-index';
+        const section = book.spine.get(item.href);
+        number.textContent = section ? String(section.index + 1).padStart(2, '0') : '';
+        jump.append(label, number);
+        jump.addEventListener('click', () => display(item.href));
+        row.append(jump);
+      }
+      entry.append(row);
+      if (children) entry.append(children);
+      list.append(entry);
+    }
+    return list.childElementCount ? list : null;
   }
-  if (!items.length) { const p = document.createElement('p'); p.className = 'empty-state'; p.textContent = filter ? '没有匹配的章节' : '本书没有目录，可使用底部进度条阅读'; $('toc-list').append(p); }
+  const list = renderEntries(tocTree);
+  if (list) $('toc-list').replaceChildren(list);
+  else {
+    const message = document.createElement('p');
+    message.className = 'empty-state';
+    message.textContent = filter ? '没有匹配的章节' : '本书没有目录，可使用底部进度条阅读';
+    $('toc-list').replaceChildren(message);
+  }
   updateActiveChapter();
 }
 function activeChapter() { return chapterForHref(toc, location?.start.href || '')?.label || currentTitle; }
 function updateActiveChapter() {
   const active = chapterForHref(toc, location?.start.href || '');
-  document.querySelectorAll('.toc-item').forEach(row => {
+  $('toc-list').querySelectorAll('.toc-item[data-href]').forEach(row => {
     row.classList.toggle('active', row.dataset.href === active?.href);
     if (row.dataset.href === active?.href) row.setAttribute('aria-current', 'location'); else row.removeAttribute('aria-current');
   });
@@ -197,6 +263,8 @@ async function openBook(data) {
   await flushSave(); const version = ++generation; ++searchGeneration; loading = true; locationsReady = false; location = null; highlight = null;
   $('loading').hidden = false; $('loading-label').textContent = '翻开新的一页…'; $('error-panel').hidden = true; $('progress').disabled = true;
   $('search-results').replaceChildren(); $('search-status').textContent = '输入文字，按 Enter 查找'; $('toc-filter').value = '';
+  toc = []; tocTree = []; collapsedToc.clear();
+  $('toc-list').replaceChildren(); $('chapter-count').textContent = '—';
   rendition?.destroy(); book?.destroy(); $('viewer').replaceChildren();
   record = { ...data.state, id: data.id, bookmarks: data.state.bookmarks || [] };
   const bytes = data.bytes instanceof Uint8Array ? data.bytes : new Uint8Array(data.bytes);
@@ -211,8 +279,12 @@ async function openBook(data) {
     $('book-title').textContent = currentTitle; $('toolbar-title').textContent = currentTitle; $('running-title').textContent = currentTitle;
     $('book-author').textContent = currentAuthor; $('book-badge').textContent = data.isDemo ? '内置示例 · EPUB' : '本地电子书 · EPUB'; document.title = `${currentTitle} — 墨页`;
     const navigation = await book.loaded.navigation;
-    toc = flattenToc(navigation.toc).filter(item => item.href);
-    if (!toc.length) toc = book.spine.spineItems.map((section, index) => ({ label: `第 ${index + 1} 章`, href: section.href, depth: 0 }));
+    tocTree = navigation.toc;
+    toc = flattenToc(tocTree).filter(item => item.href);
+    if (!toc.length) {
+      tocTree = book.spine.spineItems.map((section, index) => ({ label: `第 ${index + 1} 章`, href: section.href }));
+      toc = tocTree;
+    }
     $('chapter-count').textContent = `${toc.length} 节`; renderToc(); renderBookmarks();
     rendition = book.renderTo('viewer', { manager: PaginatedManager, width: '100%', height: '100%', flow: 'paginated', spread: settings.spread === 'double' ? 'auto' : 'none', minSpreadWidth: 850, gap: 64, allowScriptedContent: false, allowPopups: false });
     const currentRendition = rendition;
@@ -307,6 +379,7 @@ function handleKey(event) {
   if (key === 'f11') { event.preventDefault(); window.reader.window('fullscreen'); return; }
   if (key === 'escape') { closePopovers(); if ($('help-dialog').open) $('help-dialog').close(); return; }
   if (['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target?.tagName) || event.target?.isContentEditable || $('help-dialog').open) return;
+  if (key === ' ' && event.target?.closest?.('#toc-list button')) return;
   if (['arrowright', 'pagedown', ' ', 'arrowleft', 'pageup'].includes(key)) {
     event.preventDefault(); const direction = ['arrowleft', 'pageup'].includes(key) || (key === ' ' && event.shiftKey) ? -1 : 1;
     if (event.altKey) chapterTurn(direction); else turn(direction);
